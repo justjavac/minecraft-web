@@ -1,8 +1,9 @@
 'use client';
 
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useReducer, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { buildChunkGeometry, chunkBiomes, type GeometryData } from '@/lib/mesher';
+import { buildChunkGeometry, cachedChunkBiomes, chunkNeighborhood, type GeometryData } from '@/lib/mesher';
 import { getMesherPool } from '@/lib/mesherPool';
 import type { Chunk, World } from '@/lib/world';
 import type { AtlasMaterials } from '@/lib/textures';
@@ -21,35 +22,35 @@ export function toGeometry(data: GeometryData): THREE.BufferGeometry | null {
 interface ChunkMeshProps {
   world: World;
   chunk: Chunk;
-  /** chunk.version 变化时重建几何 */
-  version: number;
   materials: AtlasMaterials;
 }
 
-export const ChunkMesh = memo(function ChunkMesh({ world, chunk, version, materials }: ChunkMeshProps) {
+export const ChunkMesh = memo(function ChunkMesh({ world, chunk, materials }: ChunkMeshProps) {
   const groupRef = useRef<THREE.Group>(null);
   /** 当前展示中的 mesh（新几何就绪后才替换，消除加载闪烁） */
   const currentRef = useRef<THREE.Mesh[]>([]);
+  /** 已处理的 chunk 版本（在组件内部轮询，避免整张 chunk 列表每帧重渲染）；初值取挂载时的版本，避免首帧多建一次 */
+  const seenVersion = useRef(chunk.version);
+  const [, bumpVersion] = useReducer((n: number) => n + 1, 0);
+
+  // chunk 版本由世界 tick 递增；这里只让真正变脏的那个 chunk 重渲染，
+  // 父组件不再需要为新版本重建整个列表（数百个元素的 diff 每帧一次）
+  useFrame(() => {
+    if (chunk.version === seenVersion.current) return;
+    seenVersion.current = chunk.version;
+    bumpVersion();
+  });
 
   // 网格化优先交给 Worker 池（后台线程）；Worker 不可用或出错时回退主线程同步构建。
   // 旧 mesh 保留到新几何就绪再交换；mesh 命令式创建（three#30398），几何与 effect 成对释放
+  const version = chunk.version; // 本次渲染读到的版本（useFrame 触发重渲染后即为最新）
   useEffect(() => {
     const group = groupRef.current;
     if (!group) return;
     let cancelled = false;
     const key = `${chunk.cx},${chunk.cz}`;
-
-    const datas: (Uint16Array | null)[] = [];
-    const lights: (Uint8Array | null)[] = [];
-    const skys: (Uint8Array | null)[] = [];
-    for (let gz = -1; gz <= 1; gz++) {
-      for (let gx = -1; gx <= 1; gx++) {
-        const c = world.chunks.get(`${chunk.cx + gx},${chunk.cz + gz}`);
-        datas.push(c?.data ?? null);
-        lights.push(c?.light ?? null);
-        skys.push(c?.sky ?? null);
-      }
-    }
+    // 邻居只带 2 格厚边条（网格化/AO 的最远读取范围），避免每次重建结构化克隆约 1.1 MB
+    const { datas, lights, skys } = chunkNeighborhood(world, chunk.cx, chunk.cz);
 
     const swap = (solid: GeometryData, water: GeometryData): void => {
       if (cancelled) return;
@@ -61,6 +62,7 @@ export const ChunkMesh = memo(function ChunkMesh({ world, chunk, version, materi
         const geo = toGeometry(data);
         if (!geo) continue;
         const mesh = new THREE.Mesh(geo, mat);
+        mesh.matrixAutoUpdate = false; // 世界坐标已烘进几何，无需每帧重算矩阵
         next.push(mesh);
         group.add(mesh);
       }
@@ -83,7 +85,7 @@ export const ChunkMesh = memo(function ChunkMesh({ world, chunk, version, materi
     const pool = getMesherPool();
     if (pool) {
       pool
-        .build(key, version, chunk.cx, chunk.cz, datas, lights, skys, chunkBiomes(world, chunk.cx, chunk.cz))
+        .build(key, version, chunk.cx, chunk.cz, datas, lights, skys, cachedChunkBiomes(world, chunk.cx, chunk.cz))
         .then(({ solid, water, version: v }) => {
           if (cancelled) return;
           if (v !== version) return; // 过期结果

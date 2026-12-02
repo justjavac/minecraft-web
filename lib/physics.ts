@@ -11,11 +11,14 @@ export interface Aabb {
 
 export type Box3 = readonly [number, number, number, number, number, number];
 
+/** 满方块碰撞盒：碰撞检测最热路径上每格都会取一次，用共享常量避免逐格分配 */
+const FULL_BOX: Box3 = [0, 0, 0, 1, 1, 1];
+
 /** 方块碰撞盒 [minX,minY,minZ,maxX,maxY,maxZ]（无碰撞返回 null：花草/水/空气） */
 export function blockBox(id: BlockId): Box3 | null {
   const def = BLOCKS[id];
   if (!def?.solid) return null;
-  return def.box3 ?? [0, 0, 0, 1, 1, 1];
+  return def.box3 ?? FULL_BOX;
 }
 
 const EPS = 0.001;

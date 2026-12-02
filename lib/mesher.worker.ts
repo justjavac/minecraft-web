@@ -8,6 +8,7 @@ export interface MeshRequest {
   version: number;
   cx: number;
   cz: number;
+  /** 3×3 邻居：中心槽位（索引 4）是整块，其余是 2 格厚边条（见 mesher.ts 的瘦邻居布局） */
   datas: (Uint16Array | null)[];
   /** 与 datas 同布局的 3×3 光照数组（可为 null） */
   lights: (Uint8Array | null)[];

@@ -61,7 +61,8 @@ export function ItemDrops() {
       if (drop.drop.kind === 'tool') {
         return s.addTool(drop.drop.tool, drop.durability);
       }
-      return s.addArmor(drop.drop.piece, drop.durability);
+      // 材质随掉落物一起传：漏掉会让捡起来的铁/钻甲退化成皮革
+      return s.addArmor(drop.drop.piece, drop.durability, drop.drop.material);
     });
 
     // 同步 mesh：新增/更新/删除

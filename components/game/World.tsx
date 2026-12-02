@@ -30,7 +30,7 @@ import { tickCrops, clearCrops } from '@/lib/crops';
 import { tickGrowth } from '@/lib/growth';
 import { tickSaplings, clearSaplings } from '@/lib/saplings';
 import { clearRedstone, tickRedstone } from '@/lib/redstone';
-import { flushLight } from '@/lib/lights';
+import { flushLight, cascadeLight } from '@/lib/lights';
 import { preloadSounds } from '@/lib/sound';
 import { useRendererKind } from './renderer-kind';
 import { emptySlots, type Slot } from '@/lib/slots';
@@ -39,6 +39,9 @@ import { ChunkMesh } from './ChunkMesh';
 
 /** 非主世界 chunk 在 IndexedDB 中的键前缀（与主世界存档隔离） */
 const dimPrefix = (d: Dimension): string => (d === 'nether' ? 'n:' : d === 'end' ? 'e:' : '');
+
+/** 每帧最多重建的 chunk 网格数（流式加载时限流，避免单帧卡顿） */
+const CHUNK_DRAIN_BUDGET = 6;
 
 /** 创建某维度的世界实例（下界/末地用各自地形与独立种子） */
 function makeDimWorld(d: Dimension, seedStr: string, saved?: Map<string, Uint16Array>): World {
@@ -217,6 +220,7 @@ export function WorldRenderer() {
         };
         worldRef.current = w;
         setActiveWorld(w);
+        lastGeneration.current = -1; // 换世界：强制下一帧重建 chunk 列表
         setWorld(w);
         setMaterials(mats);
         useGameStore.getState().setLoadError(null);
@@ -277,12 +281,19 @@ export function WorldRenderer() {
     if (!w) return;
     // 先冲刷光照脏标记（本帧建网读到的是最新光照；批量编辑也只重算一次）
     flushLight(w);
+    // 取脏 chunk 建网：光照还没算的先就地补算再建，避免用全黑光照建网（黑块）后又被光照补齐重建一次
     let drained = 0;
-    while (drained < 6) {
+    while (drained < CHUNK_DRAIN_BUDGET) {
       const key = w.pollDirty();
       if (!key) break;
       const c = w.chunks.get(key);
-      if (c) c.version++;
+      if (!c) continue;
+      if (c.lightDirty) {
+        c.lightDirty = false;
+        cascadeLight(w, c);
+        w.dirtyChunks.delete(key); // 本帧立即建网，去掉 cascadeLight 补上的重复标记
+      }
+      c.version++;
       drained++;
     }
     const now = performance.now();
@@ -315,7 +326,9 @@ export function WorldRenderer() {
     tickBrewing(Math.min(delta, 0.05)); // 酿造同理（MC 20s 一轮）
     debugInfo.chunks = w.chunks.size;
     debugInfo.dirty = w.dirtyChunks.size;
-    if (drained > 0 || w.generation !== lastGeneration.current) {
+    // 只有 chunk 集合本身变化才重建列表：版本变化由各 ChunkMesh 自己轮询，
+    // 避免流式加载期间每帧 diff 数百个元素
+    if (w.generation !== lastGeneration.current) {
       lastGeneration.current = w.generation;
       setChunkList(Array.from(w.chunks.values()));
     }
@@ -325,13 +338,7 @@ export function WorldRenderer() {
   return (
     <>
       {chunkList.map((c) => (
-        <ChunkMesh
-          key={`${c.cx},${c.cz}`}
-          world={world}
-          chunk={c}
-          version={c.version}
-          materials={materials}
-        />
+        <ChunkMesh key={`${c.cx},${c.cz}`} world={world} chunk={c} materials={materials} />
       ))}
     </>
   );

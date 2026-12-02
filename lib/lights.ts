@@ -18,24 +18,45 @@ const NEIGHBORS = [
   [0, -1],
 ] as const;
 
+/**
+ * BFS 环形队列（模块级复用）：单个 chunk 一次光照重算原本要新分配 6 个
+ * Int16Array(2×32768)（约 768 KB），流式加载时是主要 GC 压力来源。
+ * 这些函数全是同步且不重入的（cascadeLight 顺序调用两者），共享一份即可。
+ * 容量必须惰性计算：lights.ts 与 world.ts 相互 import，模块顶层读 CHUNK_VOLUME 会命中 TDZ。
+ */
+let qx: Int16Array | null = null;
+let qy: Int16Array | null = null;
+let qz: Int16Array | null = null;
+
+function ensureQueues(): number {
+  if (!qx) {
+    const cap = CHUNK_VOLUME * 2;
+    qx = new Int16Array(cap);
+    qy = new Int16Array(cap);
+    qz = new Int16Array(cap);
+  }
+  return qx.length;
+}
+
 /** 重算一个 chunk 的光照（光源 + 邻居边界面接力；不透明方块阻挡） */
 export function recomputeLight(world: World, chunk: Chunk): void {
   const light = chunk.light;
   light.fill(0);
 
-  // 环形 BFS 队列
-  const qx = new Int16Array(CHUNK_VOLUME * 2);
-  const qy = new Int16Array(CHUNK_VOLUME * 2);
-  const qz = new Int16Array(CHUNK_VOLUME * 2);
+  const cap = ensureQueues();
+  const queueX = qx!;
+  const queueY = qy!;
+  const queueZ = qz!;
   let qh = 0;
   let qt = 0;
   const push = (x: number, y: number, z: number, v: number): void => {
     const i = localIndex(x, y, z);
     if (light[i] >= v) return;
     light[i] = v;
-    qx[qt] = x;
-    qy[qt] = y;
-    qz[qt] = z;
+    if (qt >= cap) return; // 队列满：光照值已写入，仅丢失继续传播（好过越界写入产生 NaN 坐标）
+    queueX[qt] = x;
+    queueY[qt] = y;
+    queueZ[qt] = z;
     qt++;
   };
 
@@ -81,9 +102,9 @@ export function recomputeLight(world: World, chunk: Chunk): void {
 
   // BFS 衰减传播
   while (qh < qt) {
-    const x = qx[qh];
-    const y = qy[qh];
-    const z = qz[qh];
+    const x = queueX[qh];
+    const y = queueY[qh];
+    const z = queueZ[qh];
     qh++;
     const v = light[localIndex(x, y, z)];
     if (v <= 1) continue;
@@ -104,10 +125,10 @@ export function recomputeSky(world: World, chunk: Chunk): void {
   const sky = chunk.sky;
   sky.fill(0);
 
-  // 环形 BFS 队列
-  const qx = new Int16Array(CHUNK_VOLUME * 2);
-  const qy = new Int16Array(CHUNK_VOLUME * 2);
-  const qz = new Int16Array(CHUNK_VOLUME * 2);
+  const cap = ensureQueues();
+  const queueX = qx!;
+  const queueY = qy!;
+  const queueZ = qz!;
   let qh = 0;
   let qt = 0;
 
@@ -118,9 +139,10 @@ export function recomputeSky(world: World, chunk: Chunk): void {
         const i = localIndex(x, y, z);
         if (BLOCKS[chunk.data[i]]?.opaque) break;
         sky[i] = 15;
-        qx[qt] = x;
-        qy[qt] = y;
-        qz[qt] = z;
+        if (qt >= cap) continue; // 队列满：天空光值已写入，只是不再入队做侧面渗透
+        queueX[qt] = x;
+        queueY[qt] = y;
+        queueZ[qt] = z;
         qt++;
       }
     }
@@ -131,9 +153,10 @@ export function recomputeSky(world: World, chunk: Chunk): void {
     const i = localIndex(x, y, z);
     if (sky[i] >= v) return;
     sky[i] = v;
-    qx[qt] = x;
-    qy[qt] = y;
-    qz[qt] = z;
+    if (qt >= cap) return;
+    queueX[qt] = x;
+    queueY[qt] = y;
+    queueZ[qt] = z;
     qt++;
   };
   for (const [dx, dz] of NEIGHBORS) {
@@ -166,9 +189,9 @@ export function recomputeSky(world: World, chunk: Chunk): void {
     }
   }
   while (qh < qt) {
-    const x = qx[qh];
-    const y = qy[qh];
-    const z = qz[qh];
+    const x = queueX[qh];
+    const y = queueY[qh];
+    const z = queueZ[qh];
     qh++;
     const v = sky[localIndex(x, y, z)];
     if (v <= 1) continue;

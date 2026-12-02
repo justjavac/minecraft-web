@@ -51,6 +51,26 @@ describe('玩家弓箭', () => {
     expect(s.consumeMaterial('arrow', 1)).toBe(false);
   });
 
+  it('consumeMaterial：热键栏不够时用背包补齐，仍不足则一个都不扣', () => {
+    const s = useGameStore.getState();
+    useGameStore.setState({ hotbarSlots: emptySlots(), mainSlots: emptySlots() });
+    s.addStack({ kind: 'material', material: 'bonemeal' }, 5); // 热键栏优先 → 热键栏 5
+    useGameStore.setState((st) => {
+      const main = [...st.mainSlots];
+      main[0] = { kind: 'material', material: 'bonemeal', count: 3 };
+      return { mainSlots: main };
+    });
+    expect(useGameStore.getState().hotbarSlots[0]).toEqual({ kind: 'material', material: 'bonemeal', count: 5 });
+    // 需要 7：热键栏 5 全扣 + 背包 3 扣 2 → 背包剩 1
+    expect(useGameStore.getState().consumeMaterial('bonemeal', 7)).toBe(true);
+    const after = useGameStore.getState();
+    expect(after.hotbarSlots[0]).toBeNull();
+    expect(after.mainSlots[0]).toEqual({ kind: 'material', material: 'bonemeal', count: 1 });
+    // 背包只剩 1 个而要 2 个 → 一个都不扣
+    expect(useGameStore.getState().consumeMaterial('bonemeal', 2)).toBe(false);
+    expect(useGameStore.getState().mainSlots[0]).toEqual({ kind: 'material', material: 'bonemeal', count: 1 });
+  });
+
   it('鸡掉羽毛、蜘蛛掉线（弓/箭材料链）', () => {
     expect(MOB_DEFS.chicken.drops.some((d) => d.material === 'feather')).toBe(true);
     expect(MOB_DEFS.spider.drops.some((d) => d.material === 'string')).toBe(true);

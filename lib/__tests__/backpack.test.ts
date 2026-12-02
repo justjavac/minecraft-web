@@ -66,6 +66,17 @@ describe('背包', () => {
     expect(after.hotbarSlots[0]).toEqual({ kind: 'armor', piece: 'helmet', durability: 50 });
   });
 
+  it('unequipArmor：材质随装备回到物品栏（铁甲卸下不会变成皮革，也不会凭空复制）', () => {
+    const st = useGameStore.getState();
+    useGameStore.setState({
+      armorSlots: { helmet: { durability: 200, material: 'iron', ench: { protection: 2 } }, chestplate: null, leggings: null, boots: null },
+    });
+    st.unequipArmor('helmet');
+    const after = useGameStore.getState();
+    expect(after.armorSlots.helmet).toBeNull();
+    expect(after.hotbarSlots[0]).toEqual({ kind: 'armor', piece: 'helmet', material: 'iron', durability: 200, ench: { protection: 2 } });
+  });
+
   it('死亡掉落包含背包物品', () => {
     const s = useGameStore.getState();
     s.addStack({ kind: 'block', id: STONE }, 9 * 64 + 3); // 背包 3 个

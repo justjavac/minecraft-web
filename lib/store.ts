@@ -635,22 +635,32 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       return { hotbarSlots: slots };
     }),
   consumeMaterial: (material, count = 1) => {
-    let ok = false;
-    set((s) => {
-      let remaining = count;
-      const slots = s.hotbarSlots.map((slot) => {
+    // 热键栏优先，不够再吃背包：合成/铁砧/交易都按整个物品栏算材料，
+    // 只翻热键栏会让背包里的青金石/箭/骨粉看起来"不存在"
+    const s = get();
+    const take = (slots: Slot[], remaining: number): { slots: Slot[]; remaining: number; changed: boolean } => {
+      let changed = false;
+      const out = slots.map((slot) => {
         if (remaining > 0 && slot?.kind === 'material' && slot.material === material) {
-          const take = Math.min(slot.count, remaining);
-          remaining -= take;
-          return slot.count > take ? { ...slot, count: slot.count - take } : null;
+          const n = Math.min(slot.count, remaining);
+          remaining -= n;
+          changed = true;
+          return slot.count > n ? { ...slot, count: slot.count - n } : null;
         }
         return slot;
       });
-      if (remaining > 0) return s; // 不够，一个都不扣
-      ok = true;
-      return { hotbarSlots: slots };
-    });
-    return ok;
+      return { slots: changed ? out : slots, remaining, changed };
+    };
+    const hot = take(s.hotbarSlots, count);
+    if (hot.remaining > 0) {
+      // 热键栏不够：背包能补齐才扣（不足则一个都不扣，保持"全有或全无"）
+      const main = take(s.mainSlots, hot.remaining);
+      if (main.remaining > 0) return false;
+      set({ hotbarSlots: hot.slots, mainSlots: main.slots });
+      return true;
+    }
+    set({ hotbarSlots: hot.slots });
+    return true;
   },
   smithingUpgrade: () => {
     let ok = false;
@@ -727,7 +737,8 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     set((s) => {
       const cur = s.armorSlots[piece];
       if (!cur) return s;
-      const slot: Slot = { kind: 'armor', piece, durability: cur.durability, ench: cur.ench };
+      // 材质必须回写：否则铁/钻甲脱下来会显示成皮革（armorDefOf 缺省 leather），再穿回去就是凭空多一件
+      const slot: Slot = { kind: 'armor', piece, material: cur.material, durability: cur.durability, ench: cur.ench };
       let hotbarSlots = s.hotbarSlots;
       let mainSlots = s.mainSlots;
       const hi = hotbarSlots.indexOf(null);
